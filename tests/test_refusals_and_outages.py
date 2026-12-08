@@ -96,7 +96,9 @@ class FakeCore:
         return httpx.Response(status) if payload is None else httpx.Response(status, json=payload)
 
 
-def _middleware(core: FakeCore, on_api_error: str = "fail_open") -> OpenBoxLangChainMiddleware:
+def _middleware(
+    core: FakeCore, on_api_error: str = "fail_open", timeout: float = 30.0
+) -> OpenBoxLangChainMiddleware:
     mw = OpenBoxLangChainMiddleware(
         OpenBoxLangChainMiddlewareOptions(
             api_url=API_URL, api_key=API_KEY, on_api_error=on_api_error
@@ -104,10 +106,20 @@ def _middleware(core: FakeCore, on_api_error: str = "fail_open") -> OpenBoxLangC
     )
     transport = httpx.MockTransport(core)
     mw._runtime.gate._client = EvaluationClient(
-        API_URL, API_KEY, on_api_error=on_api_error,
+        API_URL, API_KEY, on_api_error=on_api_error, timeout_seconds=timeout,
         transport=transport, async_transport=transport,
     )
     return mw
+
+
+class FakeClock:
+    now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
 
 
 def _run(mw: OpenBoxLangChainMiddleware):
@@ -169,6 +181,57 @@ def test_timeout_retried_then_fail_open_runs_tool_and_logs_error(caplog):
         assert core.tool_started_calls == core_client._EVALUATE_MAX_ATTEMPTS  # retried
         assert calls["n"] == 1  # fail_open: allowed …
         assert any(FAIL_OPEN_LOG in r.getMessage() for r in caplog.records)  # … loudly
+    finally:
+        mw.close()
+
+
+def test_slow_but_healthy_core_answers_on_the_first_attempt(monkeypatch):
+    """The first attempt gets the whole governance timeout: Core answering in
+    25 s of 30 s is neither cut short nor retried, and its verdict holds."""
+    clock = FakeClock()
+    monkeypatch.setattr(core_client, "time", clock)
+    seen = []
+
+    class SlowCore(FakeCore):
+        def __call__(self, request):
+            seen.append(request.extensions["timeout"]["read"])
+            clock.now += 25.0
+            return super().__call__(request)
+
+    core = SlowCore((200, {"verdict": "allow"}))
+    mw = _middleware(core, timeout=30.0)
+    try:
+        agent, calls = _run(mw)
+        agent.invoke({"messages": [{"role": "user", "content": "hello"}]})
+        assert core.tool_started_calls == 1
+        assert calls["n"] == 1
+        assert seen and all(t == 30.0 for t in seen)  # every event: full timeout
+    finally:
+        mw.close()
+
+
+def test_slow_timeout_is_not_retried_and_fails_open_loudly(monkeypatch, caplog):
+    """A timeout that used the whole budget adds no retry latency."""
+    clock = FakeClock()
+    monkeypatch.setattr(core_client, "time", clock)
+
+    class HungCore(FakeCore):
+        def __call__(self, request):
+            response = super().__call__(request)
+            if self.tool_started_calls and response.status_code == 202:
+                clock.now += request.extensions["timeout"]["read"]  # used it all
+                raise httpx.ReadTimeout("core hung")
+            return response
+
+    core = HungCore((202, None))  # the governed start hangs; all else ALLOWs
+    mw = _middleware(core)
+    try:
+        agent, calls = _run(mw)
+        with caplog.at_level(logging.ERROR, logger="openbox_core.client"):
+            agent.invoke({"messages": [{"role": "user", "content": "hello"}]})
+        assert core.tool_started_calls == 1  # not retried
+        assert calls["n"] == 1  # fail_open
+        assert any(FAIL_OPEN_LOG in r.getMessage() for r in caplog.records)
     finally:
         mw.close()
 
