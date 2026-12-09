@@ -3,7 +3,8 @@
 Drives a REAL ``create_agent(middleware=[mw])`` graph. Only the transport is
 faked: the middleware's gate talks to the base SDK's ``EvaluationClient``
 through an ``httpx.MockTransport``, so refusal classification, outage retry
-and fail-open logging all run as shipped (openbox-sdk-python >= 1.4.1).
+and fail-open logging all run as shipped (the base release carrying
+openbox-sdk-python #25).
 
 Refusal contract (core PR #258): HTTP 401/402/403, or any body with
 ``refusal: true``, blocks whatever ``on_api_error`` says and is never retried.
@@ -302,5 +303,40 @@ def test_allow_verdict_unchanged(caplog):
         assert calls["n"] == 1
         assert core.tool_started_calls == 1
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    finally:
+        mw.close()
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_auth_refusal_is_still_the_base_auth_error(status):
+    """A 401/403 refusal is also the base's OpenBoxAuthError, the class
+    openbox-sdk-python 1.4.0 raised, so callers catching it still see it."""
+    from openbox_core.errors import OpenBoxAuthError
+
+    core = FakeCore((status, {"code": status, "message": "no", "refusal": True}))
+    mw = _middleware(core)
+    try:
+        agent, calls = _run(mw)
+        with pytest.raises(OpenBoxAuthError) as exc_info:
+            agent.invoke({"messages": [{"role": "user", "content": "hello"}]})
+        assert isinstance(exc_info.value, GovernanceRefusedError)
+        assert calls["n"] == 0
+    finally:
+        mw.close()
+
+
+@pytest.mark.parametrize("on_api_error", ["fail_open", "fail_closed"])
+@pytest.mark.parametrize("body", [{}, {"verdict": "deny"}, {"verdict": None}])
+def test_malformed_200_blocks_and_tool_runs_zero_times(body, on_api_error):
+    """A 200 with no valid verdict is a contract violation: BLOCK in every
+    mode, never a fail-open ALLOW."""
+    core = FakeCore((200, body))
+    mw = _middleware(core, on_api_error)
+    try:
+        agent, calls = _run(mw)
+        with pytest.raises(Exception, match="malformed response"):
+            agent.invoke({"messages": [{"role": "user", "content": "hello"}]})
+        assert calls["n"] == 0
+        assert core.tool_started_calls == 1
     finally:
         mw.close()
