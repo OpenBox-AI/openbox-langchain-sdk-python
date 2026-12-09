@@ -12,7 +12,10 @@ requires-python = ">=3.11"
 dependencies = [
     # Pure LangChain-Core adapter: governance infra from the base SDK + the
     # LangChain-Core public callback system. No langgraph / openbox_langgraph.
-    "openbox-sdk-python>=1.0.1",
+    # Placeholder floor: it must equal the base release that ships
+    # openbox-sdk-python #25 (refusals, compatible 401/403, malformed-200 BLOCK).
+    # That version is not decided yet (expected 1.5.x, sequenced with base #19).
+    "openbox-sdk-python>=1.4.1",
     "langchain-core>=1.3.3",
 ]
 
