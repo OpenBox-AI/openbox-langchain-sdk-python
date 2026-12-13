@@ -57,7 +57,9 @@ class ApprovalCore:
 def _middleware(core: ApprovalCore) -> OpenBoxLangChainMiddleware:
     mw = OpenBoxLangChainMiddleware(
         OpenBoxLangChainMiddlewareOptions(
-            api_url=API_URL, api_key=API_KEY, approval_poll_interval_seconds=0.01
+            api_url=API_URL,
+            api_key=API_KEY,
+            approval_poll_interval_seconds=0.01,
         )
     )
     t = httpx.MockTransport(core)
