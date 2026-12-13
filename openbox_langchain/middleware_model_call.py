@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from openbox_core.contracts.context import ActivityContext
+
 from openbox_langchain.lifecycle_events import (
     apply_redaction_to_messages,
     extract_human_turn_prompt,
@@ -48,7 +50,12 @@ async def handle_wrap_model_call(
         mw, turn, prompt_text, request.messages
     )
     if response is not None:
-        await enforce_start_verdict_async(mw, response)
+        await enforce_start_verdict_async(
+            mw, response,
+            ActivityContext(
+                workflow_id=turn.workflow_id, run_id=turn.run_id, activity_id=activity_id
+            ),
+        )
         if response.guardrails and response.guardrails.redacted_input:
             apply_redaction_to_messages(request.messages, response.guardrails.redacted_input)
 

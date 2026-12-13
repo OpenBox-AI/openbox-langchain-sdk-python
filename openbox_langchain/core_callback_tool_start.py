@@ -14,6 +14,7 @@ from openbox_core.context import current_activity_context
 from openbox_core.contracts.context import ActivityContext
 from openbox_core.errors import ApprovalRejectedError
 
+from openbox_langchain.adapter_approval import await_approval
 from openbox_langchain.core_callback_tool_complete import (
     close_orphan_start,
     close_orphan_start_sync,
@@ -100,7 +101,10 @@ async def enforce_tool_start_async(
         options.runtime.adapter.raise_lifecycle_blocked(result)
         return
     if result.verdict.requires_approval():
-        await options.runtime.adapter.handle_approval(result)
+        context = ActivityContext(
+            workflow_id=options.workflow_id, run_id=options.run_id, activity_id=activity_id
+        )
+        await await_approval(options.runtime.adapter, result, context)
 
 
 def enforce_tool_start_sync(
