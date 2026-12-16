@@ -205,7 +205,7 @@ async def test_handle_wrap_tool_call_tool_body_error_sends_failed_completion():
 
     completed = [e for e in gate.sent if e.payload.get("event_type") == "ActivityCompleted"]
     assert len(completed) == 1
-    assert "tool crashed" in completed[0].payload.get("error", "")
+    assert completed[0].payload["error"]["message"] == "tool crashed"
 
 
 async def test_handle_wrap_tool_call_skips_tool_start_when_flag_false():
@@ -301,7 +301,7 @@ def test_handle_wrap_tool_call_sync_tool_body_error_sends_failed_completion():
 
     completed = [e for e in gate.sent if e.payload.get("event_type") == "ActivityCompleted"]
     assert len(completed) == 1
-    assert "boom" in completed[0].payload.get("error", "")
+    assert completed[0].payload["error"]["message"] == "boom"
 
 
 def test_handle_wrap_tool_call_sync_skips_governance_for_excluded_tools():

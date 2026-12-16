@@ -72,7 +72,7 @@ class OpenBoxLangChainMiddlewareOptions:
     workload_private_key: str | None = field(default=None, repr=False, kw_only=True)
     session_id: str | None = None
     task_queue: str = "langchain"
-    on_api_error: str = "fail_open"
+    on_api_error: str = "fail_closed"
     governance_timeout: float = 30.0
     tool_type_map: dict[str, str] = field(default_factory=dict)
     skip_tool_types: set[str] = field(default_factory=set)
