@@ -49,8 +49,6 @@ def build_middleware_runtime(options: OpenBoxLangChainMiddlewareOptions) -> Open
 
     # Governance and HITL share one client, including its workload token cache.
     # The runtime owns this client and closes both transports on aclose().
-    if getattr(EvaluationClient, "protected_evaluation_version", None) != 1:
-        raise RuntimeError("Upgrade the OpenBox Python SDK for protected evaluations")
     client = EvaluationClient(
         config.api_url,
         config.api_key,
