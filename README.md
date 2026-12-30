@@ -118,15 +118,6 @@ When the argument is omitted, `OPENBOX_LANGCHAIN_WORKLOAD_PRIVATE_KEY` and then
 `OPENBOX_WORKLOAD_PRIVATE_KEY` are used. The key is also used for the startup
 validation and for approval polling.
 
-## OpenRouter routing provenance
-
-When the model is served through OpenRouter (for example
-`ChatOpenAI(base_url="https://openrouter.ai/api/v1", ...)`), each model call
-also reports which upstream provider served it, at what cost, and whether the
-requested model and routing were honoured. These feed the agent's Provenance tab
-in OpenBox. No configuration is needed; see the base SDK's README for details
-and `OPENBOX_OPENROUTER_PROVENANCE=false` to turn it off.
-
 ## Supported Agent Types
 
 - `create_agent(model, tools, middleware=[...])` — recommended
