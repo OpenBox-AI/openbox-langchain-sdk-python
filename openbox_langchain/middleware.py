@@ -65,10 +65,10 @@ class OpenBoxLangChainMiddlewareOptions:
     """
 
     api_url: str | None = None
-    api_key: str | None = None
+    api_key: str | None = field(default=None, repr=False)
     agent_name: str | None = None
     agent_did: str | None = None
-    agent_private_key: str | None = None
+    agent_private_key: str | None = field(default=None, repr=False)
     workload_private_key: str | None = field(default=None, repr=False)
     session_id: str | None = None
     task_queue: str = "langchain"
