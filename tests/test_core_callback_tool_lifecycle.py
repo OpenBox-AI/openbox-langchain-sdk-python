@@ -172,6 +172,52 @@ async def test_async_require_approval_raises_pre_body_when_no_approval_flow() ->
     assert tool.__dict__["_body_ran"]["ran"] is False
 
 
+async def test_async_require_approval_approved_runs_body_once() -> None:
+    """Core-shaped REQUIRE_APPROVAL (no approval_id, no echoed ids) through the
+    shipped CoreAdapter + ApprovalPoller: the poll names this tool call's ids,
+    and an approval runs the body exactly once."""
+    import json
+
+    import httpx
+    from openbox_core.adapters.base import CoreAdapter
+    from openbox_core.approvals import ApprovalPoller
+    from openbox_core.client import EvaluationClient
+
+    polls: list[dict] = []
+    started: dict[str, str] = {}
+
+    def core(request: httpx.Request) -> httpx.Response:
+        polls.append(json.loads(request.content))
+        return httpx.Response(200, json={"action": "allow"})
+
+    class ApprovalFirstGate(FakeGate):
+        async def aevaluate(self, event):  # type: ignore[override]
+            if event.activity_id and event.event_type.value == "ActivityStarted":
+                started["id"] = event.activity_id
+                self.verdicts[event.activity_id] = require_approval_result()
+            return await super().aevaluate(event)
+
+    t = httpx.MockTransport(core)
+    client = EvaluationClient("https://core.test", "obx_test_x", async_transport=t)
+    adapter = CoreAdapter(approval_poller=ApprovalPoller(client, poll_interval_seconds=0.001))
+    options, _ = make_options(gate=ApprovalFirstGate(), adapter=adapter)  # type: ignore[arg-type]
+    handler = OpenBoxLangChainCoreAsyncCallbackHandler(options)
+    runs: list[int] = []
+
+    async def _counting_coro(x: int = 1) -> str:
+        runs.append(x)
+        return "ok"
+
+    tool = make_async_tool()
+    tool.coroutine = _counting_coro
+
+    assert await tool.ainvoke({"x": 1}, config={"callbacks": [handler]}) == "ok"
+    assert runs == [1]
+    assert [(p["workflow_id"], p["run_id"], p["activity_id"]) for p in polls] == [
+        (WORKFLOW_ID, RUN_ID, started["id"])
+    ]
+
+
 async def test_start_raise_sends_failed_completion_same_id_no_orphan() -> None:
     """C6: a stop-shaped start verdict closes its own row (same activity_id) before raising."""
 

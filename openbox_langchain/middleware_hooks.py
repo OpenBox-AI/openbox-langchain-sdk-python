@@ -24,12 +24,14 @@ from openbox_core.contracts.events import (
 from openbox_core.errors import ApprovalRejectedError
 from openbox_core.serialization import to_json_safe
 
+from openbox_langchain.adapter_approval import await_approval
 from openbox_langchain.middleware_message_extraction import (
     extract_last_user_message,
     extract_response_metadata,
 )
 
 if TYPE_CHECKING:
+    from openbox_core.contracts.context import ActivityContext
     from openbox_core.contracts.results import EvaluationResult
 
     from openbox_langchain.middleware import OpenBoxLangChainMiddleware
@@ -136,19 +138,23 @@ def evaluate_lifecycle_sync(
 
 
 async def enforce_start_verdict_async(
-    mw: OpenBoxLangChainMiddleware, result: EvaluationResult
+    mw: OpenBoxLangChainMiddleware,
+    result: EvaluationResult,
+    context: ActivityContext | None = None,
 ) -> None:
     """Enforce a start-stage verdict on the ASYNC path.
 
     BLOCK/HALT raise via ``adapter.raise_lifecycle_blocked`` (native core
     error types). REQUIRE_APPROVAL drives ``adapter.handle_approval`` — a real
     wait when an ``ApprovalPoller`` is configured, else fail-safe rejection.
+    ``context`` names the evaluated event's workflow/run/activity ids, which
+    the approval poll is keyed by.
     """
     if result.verdict.should_stop():
         mw._runtime.adapter.raise_lifecycle_blocked(result)
         return
     if result.verdict.requires_approval():
-        await mw._runtime.adapter.handle_approval(result)
+        await await_approval(mw._runtime.adapter, result, context)
 
 
 def enforce_start_verdict_sync(mw: OpenBoxLangChainMiddleware, result: EvaluationResult) -> None:

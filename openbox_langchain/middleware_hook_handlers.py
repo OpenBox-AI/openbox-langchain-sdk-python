@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from openbox_core.contracts.context import ActivityContext
+
 from openbox_langchain.lifecycle_events import build_activity_started
 from openbox_langchain.middleware_hooks import (
     build_signal_received_envelope,
@@ -84,7 +86,13 @@ async def handle_before_agent(
         pre_screen = _build_pre_screen_envelope(mw, turn, user_prompt)
         response = await evaluate_lifecycle_async(mw, pre_screen)
         try:
-            await enforce_start_verdict_async(mw, response)
+            await enforce_start_verdict_async(
+                mw, response,
+                ActivityContext(
+                    workflow_id=turn.workflow_id, run_id=turn.run_id,
+                    activity_id=pre_screen.activity_id,
+                ),
+            )
         except Exception as enforcement_error:
             if mw._options.send_chain_end_event:
                 failed = build_workflow_completed_envelope(mw, turn, error=str(enforcement_error))

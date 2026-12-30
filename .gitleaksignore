@@ -1,0 +1,4 @@
+# False positive: the test constant API_KEY followed by a keyword argument
+# (approval_poll_interval_seconds=0.01), not a secret. The line was reformatted
+# in the next commit; the fingerprint stays because gitleaks scans history.
+dc30a187d6974a005d83e4f38b729defbd61a73d:tests/test_async_hitl_core_shaped_approval.py:generic-api-key:60

@@ -112,7 +112,7 @@ be omitted. Otherwise, provide both values together.
 ## Requirements
 
 - Python 3.11+
-- openbox-sdk-python >= 1.0.0
+- openbox-sdk-python >= 1.5.0
 - langchain-core >= 1.3.3
 - LangChain >= 1.0.0 (required only for `[agent]` extra, which enables `create_agent` middleware)
 
