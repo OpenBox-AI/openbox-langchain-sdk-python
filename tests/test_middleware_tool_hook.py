@@ -10,6 +10,7 @@ from openbox_core.errors import GovernanceBlockedError, GovernanceHaltError
 from openbox_langchain.middleware_tool_hook import handle_wrap_tool_call, handle_wrap_tool_call_sync
 from openbox_langchain.middleware_turn_state import MiddlewareTurnState
 from tests.fakes_core_callback import (
+    CompletionVerdictGate,
     FakeAdapter,
     FakeGate,
     FakeRuntime,
@@ -403,3 +404,77 @@ def test_handle_wrap_tool_call_sync_skips_governance_for_excluded_tools():
     assert mw._runtime.gate.sent == []
     handler.assert_called_once()
     assert result == "result"
+
+
+# ─── Verdicts on ActivityCompleted ─────────────────────────────────────
+
+
+async def test_halt_on_completion_is_logged_and_stops_the_run(caplog):
+    mw = make_mw(gate=CompletionVerdictGate(halt_result("leaked data")))
+    handler = AsyncMock(return_value=MagicMock(content="Response"))
+
+    with pytest.raises(GovernanceHaltError, match="leaked data"):
+        await handle_wrap_tool_call(mw, make_turn(), make_request(), handler)
+
+    handler.assert_awaited_once()
+    (record,) = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "HALT returned after search_web completed" in record.getMessage()
+
+
+def test_halt_on_completion_is_logged_and_stops_the_run_sync(caplog):
+    mw = make_mw(gate=CompletionVerdictGate(halt_result("leaked data")))
+    handler = MagicMock(return_value=MagicMock(content="Response"))
+
+    with pytest.raises(GovernanceHaltError, match="leaked data"):
+        handle_wrap_tool_call_sync(mw, make_turn(sync_mode=True), make_request(), handler)
+
+    handler.assert_called_once()
+    (record,) = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "HALT returned after search_web completed" in record.getMessage()
+
+
+async def test_block_on_completion_is_logged_and_the_run_continues(caplog):
+    mw = make_mw(gate=CompletionVerdictGate(block_result("leaked data")))
+    response = MagicMock(content="Response")
+
+    result = await handle_wrap_tool_call(
+        mw, make_turn(), make_request(), AsyncMock(return_value=response)
+    )
+
+    assert result is response
+    (record,) = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "BLOCK returned after search_web completed" in record.getMessage()
+    assert "leaked data" in record.getMessage()
+
+
+def test_block_on_completion_is_logged_and_the_run_continues_sync(caplog):
+    mw = make_mw(gate=CompletionVerdictGate(block_result("leaked data")))
+    response = MagicMock(content="Response")
+
+    result = handle_wrap_tool_call_sync(
+        mw, make_turn(sync_mode=True), make_request(), MagicMock(return_value=response)
+    )
+
+    assert result is response
+    (record,) = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "BLOCK returned after search_web completed" in record.getMessage()
+
+
+async def test_halt_on_failed_completion_replaces_the_tool_error():
+    """An outer retry middleware would swallow the tool's own error and go on."""
+    mw = make_mw(gate=CompletionVerdictGate(halt_result()))
+
+    with pytest.raises(GovernanceHaltError):
+        await handle_wrap_tool_call(
+            mw, make_turn(), make_request(), AsyncMock(side_effect=RuntimeError("boom"))
+        )
+
+
+def test_halt_on_failed_completion_replaces_the_tool_error_sync():
+    mw = make_mw(gate=CompletionVerdictGate(halt_result()))
+
+    with pytest.raises(GovernanceHaltError):
+        handle_wrap_tool_call_sync(
+            mw, make_turn(sync_mode=True), make_request(),
+            MagicMock(side_effect=RuntimeError("boom")),
+        )

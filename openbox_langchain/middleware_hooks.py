@@ -23,6 +23,7 @@ from openbox_core.contracts.events import (
     workflow_completed,
     workflow_started,
 )
+from openbox_core.contracts.results import Verdict
 from openbox_core.errors import ApprovalRejectedError
 from openbox_core.serialization import to_json_safe
 
@@ -44,13 +45,13 @@ __all__ = [
     "build_signal_received_envelope",
     "build_workflow_completed_envelope",
     "build_workflow_started_envelope",
+    "enforce_completion_verdict",
     "enforce_start_verdict_async",
     "enforce_start_verdict_sync",
     "evaluate_lifecycle_async",
     "evaluate_lifecycle_sync",
     "extract_last_user_message",
     "extract_response_metadata",
-    "note_completion_verdict",
 ]
 
 
@@ -131,21 +132,6 @@ async def evaluate_lifecycle_async(
     return await mw._runtime.gate.aevaluate(event)
 
 
-def note_completion_verdict(result: EvaluationResult, activity_type: str) -> None:
-    """Log a REQUIRE_APPROVAL that arrives on ActivityCompleted.
-
-    The tool/LLM call already ran, so there is nothing left to gate: the run
-    continues without waiting, as in the LangGraph and Temporal SDKs.
-    """
-    if result.verdict.requires_approval():
-        _logger.warning(
-            "REQUIRE_APPROVAL returned after %s completed; continuing without "
-            "waiting. Match the rule on ActivityStarted to gate the operation.%s",
-            activity_type,
-            f" Reason: {result.reason}" if result.reason else "",
-        )
-
-
 def evaluate_lifecycle_sync(
     mw: OpenBoxLangChainMiddleware, event: EventEnvelope
 ) -> EvaluationResult:
@@ -208,4 +194,36 @@ def enforce_start_verdict_sync(
         raise ApprovalRejectedError(
             "REQUIRE_APPROVAL verdict on the sync middleware path but the adapter "
             "defines no handle_approval_sync — failing safe (operation not run)"
+        )
+
+
+# ─── Completion-stage verdicts (after the wrapped call) ────────────────────
+
+
+def enforce_completion_verdict(
+    mw: OpenBoxLangChainMiddleware, result: EvaluationResult, activity_type: str
+) -> None:
+    """Act on a verdict that arrives on ActivityCompleted.
+
+    The tool/LLM call already ran, so it cannot be gated any more. HALT is
+    logged at ERROR and raised, which stops the run. BLOCK is logged at ERROR
+    and REQUIRE_APPROVAL at WARNING, and the run continues.
+    """
+    reason = f" Reason: {result.reason}" if result.reason else ""
+    if result.verdict is Verdict.HALT:
+        _logger.error(
+            "HALT returned after %s completed; stopping the run.%s", activity_type, reason
+        )
+        mw._runtime.adapter.raise_lifecycle_blocked(result)
+    elif result.verdict.should_stop():
+        _logger.error(
+            "BLOCK returned after %s completed; it already ran, so the run "
+            "continues. Match the rule on ActivityStarted to block the operation.%s",
+            activity_type, reason,
+        )
+    elif result.verdict.requires_approval():
+        _logger.warning(
+            "REQUIRE_APPROVAL returned after %s completed; continuing without "
+            "waiting. Match the rule on ActivityStarted to gate the operation.%s",
+            activity_type, reason,
         )

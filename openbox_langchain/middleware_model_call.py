@@ -17,12 +17,12 @@ from openbox_langchain.lifecycle_events import (
     extract_human_turn_prompt,
 )
 from openbox_langchain.middleware_hooks import (
+    enforce_completion_verdict,
     enforce_start_verdict_async,
     enforce_start_verdict_sync,
     evaluate_lifecycle_async,
     evaluate_lifecycle_sync,
     extract_response_metadata,
-    note_completion_verdict,
 )
 from openbox_langchain.middleware_llm_logic import (
     build_llm_completed_envelope,
@@ -71,7 +71,8 @@ async def handle_wrap_model_call(
     if mw._options.send_llm_end_event:
         meta = extract_response_metadata(model_response)
         envelope = build_llm_completed_envelope(mw, turn, activity_id, meta)
-        note_completion_verdict(await evaluate_lifecycle_async(mw, envelope), "llm_call")
+        completed = await evaluate_lifecycle_async(mw, envelope)
+        enforce_completion_verdict(mw, completed, "llm_call")
     return model_response
 
 
@@ -104,5 +105,5 @@ def handle_wrap_model_call_sync(
         completed = evaluate_lifecycle_sync(
             mw, build_llm_completed_envelope(mw, turn, activity_id, meta)
         )
-        note_completion_verdict(completed, "llm_call")
+        enforce_completion_verdict(mw, completed, "llm_call")
     return model_response

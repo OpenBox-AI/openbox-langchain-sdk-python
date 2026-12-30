@@ -136,6 +136,10 @@ validation and for approval polling.
 - **BLOCK** — Request blocked with error
 - **HALT** — Entire workflow halted (unrecoverable error)
 
+A verdict can also arrive after a tool or model call has completed. That call
+cannot be undone: HALT is logged at ERROR and stops the run, while BLOCK (ERROR)
+and REQUIRE_APPROVAL (WARNING) are logged and the run continues.
+
 ## Requirements
 
 - Python 3.11+

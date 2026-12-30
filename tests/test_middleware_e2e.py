@@ -25,6 +25,7 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import StructuredTool
 from openbox_core.contracts.results import EvaluationResult, Verdict
+from openbox_core.errors import GovernanceHaltError
 from opentelemetry import trace as otel_trace
 
 from openbox_langchain.middleware import (
@@ -233,3 +234,35 @@ async def test_provider_request_never_reaches_a_core_payload(mode: str, app_span
     assert any(TOOL_URL in payload for payload in sent)
     assert not any("dummy-provider-key" in payload for payload in sent)
     assert not any(PROVIDER_URL in payload for payload in sent)
+
+
+# ─── HALT after a tool completed stops the graph ───────────────────────
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_halt_on_tool_completion_stops_the_graph(mode: str) -> None:
+    mw = _allow_middleware()
+    model_completions = 0
+
+    def verdict(event: Any) -> EvaluationResult:
+        nonlocal model_completions
+        payload = event.to_payload_dict()
+        if payload["event_type"] == "ActivityCompleted":
+            if payload["activity_type"] == "echo_tool":
+                return EvaluationResult(verdict=Verdict.HALT, reason="leaked data")
+            model_completions += 1
+        return EvaluationResult(verdict=Verdict.ALLOW)
+
+    mw._runtime.gate.evaluate = MagicMock(side_effect=verdict)  # type: ignore[method-assign]
+    mw._runtime.gate.aevaluate = AsyncMock(side_effect=verdict)  # type: ignore[method-assign]
+    try:
+        agent = _build_agent(mw)
+        state = {"messages": [{"role": "user", "content": "hello"}]}
+        with pytest.raises(GovernanceHaltError, match="leaked data"):
+            if mode == "sync":
+                agent.invoke(state)
+            else:
+                await agent.ainvoke(state)
+    finally:
+        mw.close()
+    assert model_completions == 1

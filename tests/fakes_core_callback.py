@@ -115,6 +115,20 @@ def block_result(reason: str = "blocked by policy") -> EvaluationResult:
     return EvaluationResult(verdict=Verdict.BLOCK, reason=reason)
 
 
+class CompletionVerdictGate(FakeGate):
+    """Allows everything, then answers every ActivityCompleted with ``result``."""
+
+    def __init__(self, result: EvaluationResult) -> None:
+        super().__init__()
+        self._completion_result = result
+
+    def _resolve(self, event: EventEnvelope) -> EvaluationResult:
+        allowed = super()._resolve(event)
+        if event.event_type.value == "ActivityCompleted":
+            return self._completion_result
+        return allowed
+
+
 def halt_result(reason: str = "halted by policy") -> EvaluationResult:
     return EvaluationResult(verdict=Verdict.HALT, reason=reason)
 
