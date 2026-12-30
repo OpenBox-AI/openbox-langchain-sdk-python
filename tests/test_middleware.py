@@ -47,6 +47,14 @@ def state_with_prompt(text: str) -> dict:
 # ─── Construction ───────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("secret", ["api_key", "agent_private_key", "workload_private_key"])
+def test_options_repr_hides_secrets(secret):
+    options = OpenBoxLangChainMiddlewareOptions(**{secret: "do-not-print"})
+
+    assert getattr(options, secret) == "do-not-print"
+    assert "do-not-print" not in repr(options)
+
+
 def test_construction_builds_own_runtime_and_workflow_type():
     mw = make_middleware(agent_name="MyAgent")
     try:

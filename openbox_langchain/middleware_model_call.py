@@ -10,11 +10,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from openbox_core.instrumentation.http import suppress_http_instrumentation
+
 from openbox_langchain.lifecycle_events import (
     apply_redaction_to_messages,
     extract_human_turn_prompt,
 )
 from openbox_langchain.middleware_hooks import (
+    enforce_completion_verdict,
     enforce_start_verdict_async,
     enforce_start_verdict_sync,
     evaluate_lifecycle_async,
@@ -23,6 +26,7 @@ from openbox_langchain.middleware_hooks import (
 )
 from openbox_langchain.middleware_llm_logic import (
     build_llm_completed_envelope,
+    llm_activity_context,
     register_llm_trace,
     resolve_llm_started_verdict_async,
     resolve_llm_started_verdict_sync,
@@ -42,26 +46,33 @@ async def handle_wrap_model_call(
     """LLM governance: LLMStarted → redaction → Model → LLMCompleted (async)."""
     prompt_text = extract_human_turn_prompt(request.messages)
     if not prompt_text.strip():
-        return await handler(request)
+        with suppress_http_instrumentation():
+            return await handler(request)
 
     activity_id, response = await resolve_llm_started_verdict_async(
         mw, turn, prompt_text, request.messages
     )
     if response is not None:
-        await enforce_start_verdict_async(mw, response)
+        await enforce_start_verdict_async(mw, response, llm_activity_context(mw, turn, activity_id))
         if response.guardrails and response.guardrails.redacted_input:
             apply_redaction_to_messages(request.messages, response.guardrails.redacted_input)
 
+    # The provider's request must not reach Core: base 1.5.0 redacts neither
+    # ``x-goog-api-key`` nor ``?key=``. Leaving out ``activity_scope`` is not
+    # enough, because the HTTP hooks also resolve an activity by trace id when
+    # the application has an OTel span active.
     register_llm_trace(mw, turn, activity_id)
     try:
-        model_response = await handler(request)
+        with suppress_http_instrumentation():
+            model_response = await handler(request)
     finally:
         unregister_llm_trace(mw)
 
     if mw._options.send_llm_end_event:
         meta = extract_response_metadata(model_response)
         envelope = build_llm_completed_envelope(mw, turn, activity_id, meta)
-        await evaluate_lifecycle_async(mw, envelope)
+        completed = await evaluate_lifecycle_async(mw, envelope)
+        enforce_completion_verdict(mw, completed, "llm_call")
     return model_response
 
 
@@ -71,23 +82,28 @@ def handle_wrap_model_call_sync(
     """LLM governance: LLMStarted → redaction → Model → LLMCompleted (sync)."""
     prompt_text = extract_human_turn_prompt(request.messages)
     if not prompt_text.strip():
-        return handler(request)
+        with suppress_http_instrumentation():
+            return handler(request)
 
     activity_id, response = resolve_llm_started_verdict_sync(
         mw, turn, prompt_text, request.messages
     )
     if response is not None:
-        enforce_start_verdict_sync(mw, response)
+        enforce_start_verdict_sync(mw, response, llm_activity_context(mw, turn, activity_id))
         if response.guardrails and response.guardrails.redacted_input:
             apply_redaction_to_messages(request.messages, response.guardrails.redacted_input)
 
     register_llm_trace(mw, turn, activity_id)
     try:
-        model_response = handler(request)
+        with suppress_http_instrumentation():  # see handle_wrap_model_call
+            model_response = handler(request)
     finally:
         unregister_llm_trace(mw)
 
     if mw._options.send_llm_end_event:
         meta = extract_response_metadata(model_response)
-        evaluate_lifecycle_sync(mw, build_llm_completed_envelope(mw, turn, activity_id, meta))
+        completed = evaluate_lifecycle_sync(
+            mw, build_llm_completed_envelope(mw, turn, activity_id, meta)
+        )
+        enforce_completion_verdict(mw, completed, "llm_call")
     return model_response

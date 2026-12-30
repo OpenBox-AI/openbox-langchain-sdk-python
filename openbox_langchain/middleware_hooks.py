@@ -5,22 +5,25 @@ live in ``lifecycle_events.py`` (shared with the core callback, Phase 2).
 This module holds middleware-specific concerns: WorkflowStarted/
 WorkflowCompleted/SignalReceived envelope builders (the core callback never
 sends these — they are middleware-only events) and inline verdict enforcement
-(BLOCK/HALT raise, REQUIRE_APPROVAL awaits the poller on async / fails-shut on
-sync — M15). Message/response extraction lives in
-``middleware_message_extraction.py`` (split to stay under 200 lines/file;
-re-exported here for a single hook-helpers import surface).
+(BLOCK/HALT raise, REQUIRE_APPROVAL waits on the approval poller).
+Message/response extraction lives in ``middleware_message_extraction.py``
+(split to stay under 200 lines/file; re-exported here for a single
+hook-helpers import surface).
 """
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
+from openbox_core.adapters.base import adapter_accepts_context
 from openbox_core.contracts.events import (
     EventEnvelope,
     signal_received,
     workflow_completed,
     workflow_started,
 )
+from openbox_core.contracts.results import Verdict
 from openbox_core.errors import ApprovalRejectedError
 from openbox_core.serialization import to_json_safe
 
@@ -30,15 +33,19 @@ from openbox_langchain.middleware_message_extraction import (
 )
 
 if TYPE_CHECKING:
+    from openbox_core.contracts.context import ActivityContext
     from openbox_core.contracts.results import EvaluationResult
 
     from openbox_langchain.middleware import OpenBoxLangChainMiddleware
     from openbox_langchain.middleware_turn_state import MiddlewareTurnState
 
+_logger = logging.getLogger(__name__)
+
 __all__ = [
     "build_signal_received_envelope",
     "build_workflow_completed_envelope",
     "build_workflow_started_envelope",
+    "enforce_completion_verdict",
     "enforce_start_verdict_async",
     "enforce_start_verdict_sync",
     "evaluate_lifecycle_async",
@@ -136,31 +143,41 @@ def evaluate_lifecycle_sync(
 
 
 async def enforce_start_verdict_async(
-    mw: OpenBoxLangChainMiddleware, result: EvaluationResult
+    mw: OpenBoxLangChainMiddleware,
+    result: EvaluationResult,
+    context: ActivityContext | None = None,
 ) -> None:
     """Enforce a start-stage verdict on the ASYNC path.
 
     BLOCK/HALT raise via ``adapter.raise_lifecycle_blocked`` (native core
     error types). REQUIRE_APPROVAL drives ``adapter.handle_approval`` — a real
     wait when an ``ApprovalPoller`` is configured, else fail-safe rejection.
+    ``context`` is the activity awaiting approval: Core's verdict does not echo
+    the workflow/run/activity ids the approval is polled by.
     """
     if result.verdict.should_stop():
         mw._runtime.adapter.raise_lifecycle_blocked(result)
         return
     if result.verdict.requires_approval():
-        await mw._runtime.adapter.handle_approval(result)
+        handle_approval = mw._runtime.adapter.handle_approval
+        if context is not None and adapter_accepts_context(handle_approval):
+            await handle_approval(result, context=context)
+        else:
+            await handle_approval(result)
 
 
-def enforce_start_verdict_sync(mw: OpenBoxLangChainMiddleware, result: EvaluationResult) -> None:
+def enforce_start_verdict_sync(
+    mw: OpenBoxLangChainMiddleware,
+    result: EvaluationResult,
+    context: ActivityContext | None = None,
+) -> None:
     """Enforce a start-stage verdict on the SYNC path.
 
-    BLOCK/HALT raise the same way as the async path. REQUIRE_APPROVAL is
-    FAIL-SHUT (M15, documented — not a real wait): the base ``CoreAdapter``
-    has no working ``handle_approval_sync`` (only a ``getattr`` probe exists
-    for adapters that choose to implement one), and the sync gate path never
-    drives the poller. A sync agent (``agent.invoke``) with a REQUIRE_APPROVAL
-    verdict therefore always rejects — the operation never runs. Use the async
-    entrypoints (``agent.ainvoke``) for a real HITL wait.
+    BLOCK/HALT raise the same way as the async path. REQUIRE_APPROVAL blocks
+    until the approval is decided (``LangChainCoreAdapter``), so a decision on
+    the dashboard takes effect for ``agent.invoke`` too. It fails safe — the
+    operation does not run — without an approval poller, without ``context``
+    (the ids the approval is polled by), or on the event loop's own thread.
     """
     if result.verdict.should_stop():
         mw._runtime.adapter.raise_lifecycle_blocked(result)
@@ -170,7 +187,43 @@ def enforce_start_verdict_sync(mw: OpenBoxLangChainMiddleware, result: Evaluatio
         if callable(handle_approval_sync):
             handle_approval_sync(result)
             return
+        wait_for_approval_sync = getattr(mw._runtime.adapter, "wait_for_approval_sync", None)
+        if callable(wait_for_approval_sync):
+            wait_for_approval_sync(result, context)
+            return
         raise ApprovalRejectedError(
             "REQUIRE_APPROVAL verdict on the sync middleware path but the adapter "
             "defines no handle_approval_sync — failing safe (operation not run)"
+        )
+
+
+# ─── Completion-stage verdicts (after the wrapped call) ────────────────────
+
+
+def enforce_completion_verdict(
+    mw: OpenBoxLangChainMiddleware, result: EvaluationResult, activity_type: str
+) -> None:
+    """Act on a verdict that arrives on ActivityCompleted.
+
+    The tool/LLM call already ran, so it cannot be gated any more. HALT is
+    logged at ERROR and raised, which stops the run. BLOCK is logged at ERROR
+    and REQUIRE_APPROVAL at WARNING, and the run continues.
+    """
+    reason = f" Reason: {result.reason}" if result.reason else ""
+    if result.verdict is Verdict.HALT:
+        _logger.error(
+            "HALT returned after %s completed; stopping the run.%s", activity_type, reason
+        )
+        mw._runtime.adapter.raise_lifecycle_blocked(result)
+    elif result.verdict.should_stop():
+        _logger.error(
+            "BLOCK returned after %s completed; it already ran, so the run "
+            "continues. Match the rule on ActivityStarted to block the operation.%s",
+            activity_type, reason,
+        )
+    elif result.verdict.requires_approval():
+        _logger.warning(
+            "REQUIRE_APPROVAL returned after %s completed; continuing without "
+            "waiting. Match the rule on ActivityStarted to gate the operation.%s",
+            activity_type, reason,
         )

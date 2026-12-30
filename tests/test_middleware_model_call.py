@@ -6,14 +6,22 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from openbox_core.contracts.results import EvaluationResult, GuardrailsResult, Verdict
-from openbox_core.errors import ApprovalRejectedError, GovernanceBlockedError
+from openbox_core.errors import ApprovalRejectedError, GovernanceBlockedError, GovernanceHaltError
+from openbox_core.instrumentation.http import should_ignore_url
 
 from openbox_langchain.middleware_model_call import (
     handle_wrap_model_call,
     handle_wrap_model_call_sync,
 )
 from openbox_langchain.middleware_turn_state import MiddlewareTurnState
-from tests.fakes_core_callback import FakeAdapter, FakeGate, FakeRuntime, block_result
+from tests.fakes_core_callback import (
+    CompletionVerdictGate,
+    FakeAdapter,
+    FakeGate,
+    FakeRuntime,
+    block_result,
+    halt_result,
+)
 
 WORKFLOW_TYPE = "TestAgent"
 
@@ -62,6 +70,39 @@ def block_first_gate() -> FakeGate:
             return super().evaluate(event)
 
     return BlockFirstGate()
+
+
+# ─── The model's HTTP requests are not captured ────────────────────────
+
+
+@pytest.mark.parametrize("text", ["Hello", ""], ids=["prompt", "no_prompt"])
+async def test_model_call_runs_without_http_instrumentation(text):
+    seen = []
+
+    async def handler(_request):
+        seen.append(should_ignore_url("https://provider.example.com"))
+        return MagicMock(content="Response")
+
+    await handle_wrap_model_call(make_mw(), make_turn(), make_request(text), handler)
+
+    assert seen == [True]
+    assert not should_ignore_url("https://provider.example.com")
+
+
+@pytest.mark.parametrize("text", ["Hello", ""], ids=["prompt", "no_prompt"])
+def test_model_call_runs_without_http_instrumentation_sync(text):
+    seen = []
+
+    def handler(_request):
+        seen.append(should_ignore_url("https://provider.example.com"))
+        return MagicMock(content="Response")
+
+    handle_wrap_model_call_sync(
+        make_mw(), make_turn(sync_mode=True), make_request(text), handler
+    )
+
+    assert seen == [True]
+    assert not should_ignore_url("https://provider.example.com")
 
 
 # ─── handle_wrap_model_call (async) ────────────────────────────────────
@@ -235,3 +276,57 @@ def test_handle_wrap_model_call_sync_require_approval_fails_shut():
     with pytest.raises(ApprovalRejectedError):
         handle_wrap_model_call_sync(mw, turn, make_request(), handler)
     handler.assert_not_called()
+
+
+# ─── Verdicts on ActivityCompleted ─────────────────────────────────────
+
+
+async def test_halt_on_completion_is_logged_and_stops_the_run(caplog):
+    mw = make_mw(gate=CompletionVerdictGate(halt_result("leaked data")))
+    handler = AsyncMock(return_value=MagicMock(content="Response"))
+
+    with pytest.raises(GovernanceHaltError, match="leaked data"):
+        await handle_wrap_model_call(mw, make_turn(), make_request(), handler)
+
+    handler.assert_awaited_once()
+    (record,) = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "HALT returned after llm_call completed" in record.getMessage()
+
+
+def test_halt_on_completion_is_logged_and_stops_the_run_sync(caplog):
+    mw = make_mw(gate=CompletionVerdictGate(halt_result("leaked data")))
+    handler = MagicMock(return_value=MagicMock(content="Response"))
+
+    with pytest.raises(GovernanceHaltError, match="leaked data"):
+        handle_wrap_model_call_sync(mw, make_turn(sync_mode=True), make_request(), handler)
+
+    handler.assert_called_once()
+    (record,) = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "HALT returned after llm_call completed" in record.getMessage()
+
+
+async def test_block_on_completion_is_logged_and_the_run_continues(caplog):
+    mw = make_mw(gate=CompletionVerdictGate(block_result("leaked data")))
+    response = MagicMock(content="Response")
+
+    result = await handle_wrap_model_call(
+        mw, make_turn(), make_request(), AsyncMock(return_value=response)
+    )
+
+    assert result is response
+    (record,) = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "BLOCK returned after llm_call completed" in record.getMessage()
+    assert "leaked data" in record.getMessage()
+
+
+def test_block_on_completion_is_logged_and_the_run_continues_sync(caplog):
+    mw = make_mw(gate=CompletionVerdictGate(block_result("leaked data")))
+    response = MagicMock(content="Response")
+
+    result = handle_wrap_model_call_sync(
+        mw, make_turn(sync_mode=True), make_request(), MagicMock(return_value=response)
+    )
+
+    assert result is response
+    (record,) = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "BLOCK returned after llm_call completed" in record.getMessage()
