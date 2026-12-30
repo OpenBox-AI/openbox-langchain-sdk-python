@@ -131,7 +131,7 @@ def build_llm_completed_envelope(
 def llm_activity_context(
     mw: OpenBoxLangChainMiddleware, turn: MiddlewareTurnState, activity_id: str
 ) -> ActivityContext:
-    """The ``llm_call`` ActivityContext the model call runs under."""
+    """The model call's ActivityContext, for approval polling and trace correlation."""
     return ActivityContext(
         workflow_id=turn.workflow_id, run_id=turn.run_id, workflow_type=mw._workflow_type,
         task_queue=mw._options.task_queue, activity_id=activity_id, activity_type="llm_call",

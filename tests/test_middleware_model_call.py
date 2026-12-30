@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from openbox_core.contracts.results import EvaluationResult, GuardrailsResult, Verdict
 from openbox_core.errors import ApprovalRejectedError, GovernanceBlockedError
+from openbox_core.instrumentation.http import should_ignore_url
 
 from openbox_langchain.middleware_model_call import (
     handle_wrap_model_call,
@@ -64,41 +65,37 @@ def block_first_gate() -> FakeGate:
     return BlockFirstGate()
 
 
+# ─── The model's HTTP requests are not captured ────────────────────────
 
-async def test_handle_wrap_model_call_binds_llm_activity_during_model_call():
-    """The model's HTTP calls must resolve the llm_call activity even with no
-    active OTel span — trace registration alone is a no-op then."""
-    gate = FakeGate()
-    mw = make_mw(gate=gate)
+
+@pytest.mark.parametrize("text", ["Hello", ""], ids=["prompt", "no_prompt"])
+async def test_model_call_runs_without_http_instrumentation(text):
     seen = []
 
     async def handler(_request):
-        seen.append(mw._runtime.context_store.current_activity_context())
+        seen.append(should_ignore_url("https://provider.example.com"))
         return MagicMock(content="Response")
 
-    await handle_wrap_model_call(mw, make_turn(), make_request(), handler)
+    await handle_wrap_model_call(make_mw(), make_turn(), make_request(text), handler)
 
-    (ctx,) = seen
-    started = next(e for e in gate.sent if e.payload.get("event_type") == "ActivityStarted")
-    assert ctx is not None
-    assert ctx.activity_type == "llm_call"
-    assert ctx.activity_id == started.activity_id
-    assert mw._runtime.context_store.current_activity_context() is None
+    assert seen == [True]
+    assert not should_ignore_url("https://provider.example.com")
 
 
-def test_handle_wrap_model_call_sync_binds_llm_activity_during_model_call():
-    mw = make_mw()
+@pytest.mark.parametrize("text", ["Hello", ""], ids=["prompt", "no_prompt"])
+def test_model_call_runs_without_http_instrumentation_sync(text):
     seen = []
 
     def handler(_request):
-        seen.append(mw._runtime.context_store.current_activity_context())
+        seen.append(should_ignore_url("https://provider.example.com"))
         return MagicMock(content="Response")
 
-    handle_wrap_model_call_sync(mw, make_turn(sync_mode=True), make_request(), handler)
+    handle_wrap_model_call_sync(
+        make_mw(), make_turn(sync_mode=True), make_request(text), handler
+    )
 
-    (ctx,) = seen
-    assert ctx is not None and ctx.activity_type == "llm_call"
-    assert mw._runtime.context_store.current_activity_context() is None
+    assert seen == [True]
+    assert not should_ignore_url("https://provider.example.com")
 
 
 # ─── handle_wrap_model_call (async) ────────────────────────────────────

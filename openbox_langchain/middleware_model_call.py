@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from openbox_core.context import activity_scope
+from openbox_core.instrumentation.http import suppress_http_instrumentation
 
 from openbox_langchain.lifecycle_events import (
     apply_redaction_to_messages,
@@ -46,7 +46,8 @@ async def handle_wrap_model_call(
     """LLM governance: LLMStarted → redaction → Model → LLMCompleted (async)."""
     prompt_text = extract_human_turn_prompt(request.messages)
     if not prompt_text.strip():
-        return await handler(request)
+        with suppress_http_instrumentation():
+            return await handler(request)
 
     activity_id, response = await resolve_llm_started_verdict_async(
         mw, turn, prompt_text, request.messages
@@ -56,14 +57,13 @@ async def handle_wrap_model_call(
         if response.guardrails and response.guardrails.redacted_input:
             apply_redaction_to_messages(request.messages, response.guardrails.redacted_input)
 
-    # Bound like a tool body, so Layer-2 HTTP hooks resolve the llm_call
-    # activity even when no OTel span is active (trace registration alone is a
-    # no-op then, and the model's HTTP calls went unattributed).
+    # The provider's request must not reach Core: base 1.5.0 redacts neither
+    # ``x-goog-api-key`` nor ``?key=``. Leaving out ``activity_scope`` is not
+    # enough, because the HTTP hooks also resolve an activity by trace id when
+    # the application has an OTel span active.
     register_llm_trace(mw, turn, activity_id)
     try:
-        with activity_scope(
-            llm_activity_context(mw, turn, activity_id), store=mw._runtime.context_store
-        ):
+        with suppress_http_instrumentation():
             model_response = await handler(request)
     finally:
         unregister_llm_trace(mw)
@@ -81,7 +81,8 @@ def handle_wrap_model_call_sync(
     """LLM governance: LLMStarted → redaction → Model → LLMCompleted (sync)."""
     prompt_text = extract_human_turn_prompt(request.messages)
     if not prompt_text.strip():
-        return handler(request)
+        with suppress_http_instrumentation():
+            return handler(request)
 
     activity_id, response = resolve_llm_started_verdict_sync(
         mw, turn, prompt_text, request.messages
@@ -93,9 +94,7 @@ def handle_wrap_model_call_sync(
 
     register_llm_trace(mw, turn, activity_id)
     try:
-        with activity_scope(
-            llm_activity_context(mw, turn, activity_id), store=mw._runtime.context_store
-        ):
+        with suppress_http_instrumentation():  # see handle_wrap_model_call
             model_response = handler(request)
     finally:
         unregister_llm_trace(mw)

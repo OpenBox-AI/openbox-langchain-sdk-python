@@ -43,6 +43,10 @@ Two-layer governance architecture:
 | 1 | LangChain-Core Callbacks | Tool and LLM lifecycle emission via `ActivityBridge` |
 | 2 | Base SDK Hook Governance | HTTP requests, DB queries, file I/O at process boundary |
 
+With the middleware, Layer 2 applies to what tools do. The HTTP requests of the
+model call itself are not sent to OpenBox, because they can carry the provider's
+API key; the call is governed by its Layer 1 events.
+
 **Core components:**
 - `ActivityBridge` — Ownership channel for tool and LLM events; prevents duplicate governance evaluation
 - `OpenBoxLangChainCoreAsyncCallbackHandler` / `...SyncCallbackHandler` — LangChain-Core callbacks emitting tool and LLM lifecycle events to OpenBox Core
