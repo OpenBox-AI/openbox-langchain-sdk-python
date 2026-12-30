@@ -5,10 +5,10 @@ live in ``lifecycle_events.py`` (shared with the core callback, Phase 2).
 This module holds middleware-specific concerns: WorkflowStarted/
 WorkflowCompleted/SignalReceived envelope builders (the core callback never
 sends these — they are middleware-only events) and inline verdict enforcement
-(BLOCK/HALT raise, REQUIRE_APPROVAL awaits the poller on async / fails-shut on
-sync — M15). Message/response extraction lives in
-``middleware_message_extraction.py`` (split to stay under 200 lines/file;
-re-exported here for a single hook-helpers import surface).
+(BLOCK/HALT raise, REQUIRE_APPROVAL waits on the approval poller).
+Message/response extraction lives in ``middleware_message_extraction.py``
+(split to stay under 200 lines/file; re-exported here for a single
+hook-helpers import surface).
 """
 
 from __future__ import annotations
@@ -177,7 +177,7 @@ def enforce_start_verdict_sync(
     until the approval is decided (``LangChainCoreAdapter``), so a decision on
     the dashboard takes effect for ``agent.invoke`` too. It fails safe — the
     operation does not run — without an approval poller, without ``context``
-    (the ids the approval is polled by), or on a running event loop.
+    (the ids the approval is polled by), or on the event loop's own thread.
     """
     if result.verdict.should_stop():
         mw._runtime.adapter.raise_lifecycle_blocked(result)

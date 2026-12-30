@@ -65,6 +65,7 @@ middleware = create_openbox_langchain_middleware(
     governance_timeout=30.0,             # HTTP timeout in seconds
     validate=True,                       # Validate API key on startup
     session_id="session-123",            # Optional session tracking
+    approval_max_wait_seconds=600,       # Limit on an approval wait (default: no limit)
     tool_type_map={                      # Optional tool classification
         "search_web": "http",
         "query_db": "database",
@@ -130,9 +131,13 @@ validation and for approval polling.
 - **CONSTRAIN** — Request constrained (e.g., rate limit)
 - **REQUIRE_APPROVAL** — Human approval required. Both `agent.invoke` and
   `agent.ainvoke` / `astream` wait for the decision made on the dashboard and
-  continue when it is approved. A sync call made from inside a running event
-  loop cannot block, so it fails safe and the operation does not run — use the
-  async entry points there.
+  continue when it is approved. From async code, use `ainvoke` / `astream`. A
+  sync `agent.invoke` called there refuses approvals it would have to wait for
+  on the event loop's own thread (the operation does not run), but LangGraph
+  runs sync tools in a worker thread, so an approval for a tool call does wait
+  and blocks the event loop until it is decided. Set
+  `approval_max_wait_seconds` to bound that wait; when it runs out, the
+  operation does not run.
 - **BLOCK** — Request blocked with error
 - **HALT** — Entire workflow halted (unrecoverable error)
 

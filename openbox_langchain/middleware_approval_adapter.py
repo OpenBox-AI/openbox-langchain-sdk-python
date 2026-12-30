@@ -40,8 +40,12 @@ class LangChainCoreAdapter(CoreAdapter):
         """Block until the approval is decided. Returns when approved.
 
         Fails safe (the operation does not run) without an approval poller,
-        without the activity ids to poll by, or when called on a running event
-        loop, where a blocking wait would stall every other task.
+        without the activity ids to poll by, or when called on the event loop's
+        own thread, where a blocking wait would stall every other task.
+
+        A worker thread is not detected: LangGraph runs sync tools in one, so an
+        ``agent.invoke`` made from async code waits there and still holds up the
+        loop that called it, for as long as ``approval_max_wait_seconds`` allows.
         """
         if self._poller is None:
             raise ApprovalRejectedError(

@@ -82,9 +82,9 @@ class OpenBoxLangChainMiddlewareOptions:
     send_llm_end_event: bool = True
     send_tool_start_event: bool = True
     send_tool_end_event: bool = True
-    # HITL: when set, the async path gets a real approval wait via ApprovalPoller.
-    # The sync path always fails-shut on REQUIRE_APPROVAL regardless (M15) — see
-    # middleware_hooks.enforce_start_verdict_sync.
+    # HITL: how the approval wait polls, on both the async and the sync path.
+    # ``approval_max_wait_seconds=None`` waits until the approval is decided or
+    # expires; when a set limit runs out, the operation does not run.
     approval_poll_interval_seconds: float = 5.0
     approval_max_wait_seconds: float | None = None
 
